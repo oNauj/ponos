@@ -1,10 +1,14 @@
 {
   "799273781339357205": {
-    "totalScreenTimeMs": 22818,
-    "totalVoiceTimeMs": 348364
+    "totalScreenTimeMs": 57289,
+    "totalVoiceTimeMs": 382835
   },
   "561892405435957294": {
     "totalScreenTimeMs": 67743,
     "totalVoiceTimeMs": 345157
+  },
+  "1374826016077512814": {
+    "totalScreenTimeMs": 0,
+    "totalVoiceTimeMs": 32262
   }
 }
