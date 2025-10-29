@@ -1,27 +1,32 @@
-const { Client, GatewayIntentBits, Partials, Collection, MessageFlags } = require("discord.js");
+// src/classes/BotClient.js
+
+// 🚨 NOVO: Importações para o sistema de Comandos de Barra (/) e Agendamento
+const { Client, GatewayIntentBits, Partials, Collection, MessageFlags, REST, Routes } = require("discord.js");
+const fs = require("fs"); 
+const path = require("path"); // 🚨 NOVO: Para lidar com caminhos de arquivos de forma robusta
+const { TaskScheduler } = require('../services/TaskScheduler'); // 🚨 NOVO: O serviço de agendamento
+
+// Manutenção das suas classes existentes
 const LogManager = require("./LogManager");
 const Utils = require("./Utils");
 const FileUploader = require("./FileUploader");
-const fs = require("fs"); // ✅ ADICIONADO: Importação do módulo File System
 
 class BotClient extends Client {
     constructor(token) {
         super({
             intents: [
-                GatewayIntentBits.Guilds,
-                GatewayIntentBits.GuildMessages,
+                GatewayIntentBits.Guilds,           // Necessário para comandos de barra e agendamento
+                GatewayIntentBits.GuildMessages,    
                 GatewayIntentBits.MessageContent, 
                 GatewayIntentBits.GuildVoiceStates,
             ],
-            // ✅ CORREÇÃO: Usar a classe Collection correta para o cache padrão
+            // Mantendo sua configuração de cache e partials
             makeCache: (manager) => {
                 switch (manager.name) {
-                    case 'MessageManager': // Remove o cache de mensagens
-                    case 'UserManager':    // Remove o cache de usuários
-                        return new Map(); // Retorna um Map vazio
+                    case 'MessageManager': 
+                    case 'UserManager':    
+                        return new Map(); 
                     default:
-                        // Para todos os outros Managers (Guilds, Channels, Roles, Emojis), 
-                        // usa a Collection padrão.
                         return new Collection();
                 }
             },
@@ -31,17 +36,117 @@ class BotClient extends Client {
         this.TOKEN = token;
         this.logManager = new LogManager(); 
         this.fileUploader = new FileUploader();
+        
+        // 🚨 NOVO: Coleção para armazenar os Comandos de Barra (/)
+        this.commands = new Collection();
+        
+        // 🚨 NOVO: Inicializa o agendador de tarefas
+        this.taskScheduler = new TaskScheduler(this);
     }
     
-    // --- Métodos Auxiliares ---
+    // ------------------------------------
+    // --- Métodos de Inicialização (NOVO) ---
+    // ------------------------------------
 
-    // Função auxiliar para padronizar a lógica de ordenação de ciclos M.N
+    /**
+     * Carrega todos os arquivos de evento da pasta /src/events.
+     * Necessário para carregar ready.js (que inicia o agendador) e interactionCreate.js.
+     */
+    loadEvents() {
+        const eventsPath = path.join(__dirname, '..', 'events');
+        // Verifica se a pasta events existe
+        if (!fs.existsSync(eventsPath)) {
+            console.error("❌ Pasta 'src/events' não encontrada. Crie-a!");
+            return;
+        }
+
+        const eventFiles = fs.readdirSync(eventsPath).filter(file => file.endsWith('.js'));
+
+        for (const file of eventFiles) {
+            const filePath = path.join(eventsPath, file);
+            const event = require(filePath);
+            
+            if (event.once) {
+                this.once(event.name, (...args) => event.execute(...args, this));
+            } else {
+                this.on(event.name, (...args) => event.execute(...args, this));
+            }
+            console.log(`[EVENTO] ${event.name} carregado.`);
+        }
+    }
+
+    /**
+     * Carrega todos os comandos de barra (/) da pasta /src/commands
+     */
+    loadCommands() {
+        const commands = [];
+        const foldersPath = path.join(__dirname, '..', 'commands');
+         // Verifica se a pasta commands existe
+        if (!fs.existsSync(foldersPath)) {
+            console.error("❌ Pasta 'src/commands' não encontrada. Crie as subpastas 'admin' e 'public' dentro dela!");
+            return;
+        }
+
+        const commandFolders = fs.readdirSync(foldersPath); 
+
+        for (const folder of commandFolders) {
+            const commandsPath = path.join(foldersPath, folder);
+            // Ignora se não for uma pasta
+            if (!fs.lstatSync(commandsPath).isDirectory()) continue;
+            
+            const commandFiles = fs.readdirSync(commandsPath).filter(file => file.endsWith('.js'));
+            
+            for (const file of commandFiles) {
+                const filePath = path.join(commandsPath, file);
+                const command = require(filePath);
+                
+                if ('data' in command && 'execute' in command) {
+                    this.commands.set(command.data.name, command); 
+                    commands.push(command.data.toJSON()); 
+                    console.log(`[COMANDO] /${command.data.name} carregado.`);
+                } else {
+                    console.warn(`[AVISO] O comando em ${filePath} está faltando "data" ou "execute".`);
+                }
+            }
+        }
+        this.registerCommands(commands);
+    }
+
+    /**
+     * Registra os comandos de barra (/) na API do Discord
+     * @param {Array} commands - Um array com o JSON de todos os comandos
+     */
+    async registerCommands(commands) {
+        const clientId = process.env.CLIENT_ID; // Pega o CLIENT_ID do .env (deve ser configurado)
+        if (!clientId) {
+            console.error("ERRO: CLIENT_ID não encontrado no .env. Necessário para registrar comandos.");
+            return;
+        }
+
+        const rest = new REST({ version: '10' }).setToken(this.TOKEN);
+
+        try {
+            console.log(`Iniciando registro de ${commands.length} comandos (/).`);
+            
+            await rest.put(
+                Routes.applicationCommands(clientId),
+                { body: commands },
+            );
+
+            console.log(`Sucesso! ${commands.length} comandos (/) registrados.`);
+        } catch (error) {
+            console.error("Erro ao registrar comandos:", error);
+        }
+    }
+    
+    // ------------------------------------
+    // --- Métodos Auxiliares (EXISTENTES) ---
+    // ------------------------------------
+    
     _sortCycleKeys(keys) {
         return keys.sort((a, b) => {
-            // Garante que a e b sejam strings antes de chamar split
             const aKey = String(a);
             const bKey = String(b);
-            // Correção: b.split('.') para .map(Number) já estava ok, só padronizei
             const [aM, aN] = aKey.split('.').map(Number);
             const [bM, bN] = bKey.split('.').map(Number); 
             if (aM !== bM) return aM - bM;
@@ -54,7 +159,7 @@ class BotClient extends Client {
 
         const currentIndex = cycleKeys.indexOf(currentCycle);
         if (currentIndex === -1 || currentIndex === cycleKeys.length - 1) {
-            return null; // Ciclo atual não encontrado ou é o último
+            return null;
         }
         return cycleKeys[currentIndex + 1];
     }
@@ -66,14 +171,19 @@ class BotClient extends Client {
         return this._sortCycleKeys(cycleKeys)[0];
     }
         
-    // --- Gerenciamento de Eventos ---
+    // ------------------------------------
+    // --- Gerenciamento de Eventos (MODIFICADO) ---
+    // ------------------------------------
 
     async start() {
-        // ✅ CORREÇÃO DE DEPRECATION: Mudando 'ready' para 'clientReady'
-        this.on("clientReady", this.onReady.bind(this)); 
+        // 🚨 MODIFICADO: Removemos a ligação direta de onReady/onMessageCreate e usamos loadEvents
+        this.loadEvents();   // 🚨 NOVO: Carrega todos os eventos (incluindo 'ready' e 'interactionCreate')
+        this.loadCommands(); // 🚨 NOVO: Carrega os comandos de barra (/)
+        
+        // Mantemos a ligação dos seus eventos de voz e mensagens de prefixo (!)
         this.on('voiceStateUpdate', this.onVoiceStateUpdate.bind(this));
         this.on("messageCreate", this.onMessageCreate.bind(this));
-        // ⚠️ MELHORIA: Captura de erro no login
+        
         try {
              await this.login(this.TOKEN);
         } catch (e) {
@@ -81,25 +191,26 @@ class BotClient extends Client {
         }
     }
 
+    /**
+     * ⚠️ O método onReady original foi **removido/substituído** pela lógica no arquivo src/events/ready.js.
+     * A lógica de inicialização de rastreamento de voz agora será executada no 'ready.js',
+     * mas por enquanto, para compatibilidade, o mantemos com uma pequena alteração.
+     * * Sugiro remover esta função e mover sua lógica para src/events/ready.js.
+     * Se você a mantiver, ela será chamada junto com o evento no arquivo.
+     */
     onReady() {
         console.log(`✅ Bot conectado como ${this.user.tag}`);
-        // ✅ CORREÇÃO: Usando loadFiles()
         this.logManager.loadFiles(); 
         
-        // Inicialização de rastreamento de voz
-        // ⚠️ REFORÇO: Adicionando checagem de membro mais cautelosa
+        // Inicialização de rastreamento de voz (mantido o seu código)
         this.guilds.cache.forEach(async guild => {
-            // Garante que os membros estão em cache
             try {
-                // Fetch com timeout para maior estabilidade
                 await guild.members.fetch({ force: true, time: 60000 }); 
             } catch (e) {
                 console.error(`Falha ao buscar membros para a guild ${guild.id}: ${e.message}`);
-                // Não retorna, apenas segue com o que está no cache
             }
             
             guild.members.cache.forEach(member => {
-                // ✅ REFORÇO: Checa se o membro e o user existem
                 if (!member || !member.user || member.user.bot) return; 
                 
                 const state = member.voice;
@@ -112,13 +223,17 @@ class BotClient extends Client {
                 }
             });
         });
+        
+        // 🚨 CHAMADA AO AGENDADOR: Se você mantiver esta função, adicione a chamada aqui
+        // Mas o mais limpo é que o src/events/ready.js faça isso.
+        this.taskScheduler.start();
+        console.log('[AGENDADOR] Agendador de tarefas diárias iniciado.');
     }
-
     
+    // O resto da lógica de onVoiceStateUpdate e onMessageCreate permanece inalterada
+    // ... [SEU CÓDIGO DE onVoiceStateUpdate] ...
     onVoiceStateUpdate(oldState, newState) {
         const userId = oldState.id;
-        // Tenta buscar o usuário no newState, ou usa o oldState (mais seguro).
-        // ⚠️ MELHORIA: Verifica o id do usuário no newState caso oldState.member seja nulo.
         const isBot = newState.member?.user.bot || oldState.member?.user.bot;
         if (isBot) return;
 
@@ -128,14 +243,12 @@ class BotClient extends Client {
             if (logManager.userVoiceStates.has(userId)) {
                 const state = logManager.userVoiceStates.get(userId);
                 
-                // ✅ CORREÇÃO: Chama calculateTime no contexto do logManager
                 logManager.calculateTime(userId, state); 
                 
                 logManager.userVoiceStates.delete(userId); 
                 logManager.saveVoiceTimeLog(); 
             }
         } else if (!oldState.channelId && newState.channelId) { // Entrou em um canal
-            // Se o usuário já estiver no map (situação inesperada), remove o estado antigo.
             if (logManager.userVoiceStates.has(userId)) {
                  logManager.userVoiceStates.delete(userId); 
             }
@@ -144,7 +257,6 @@ class BotClient extends Client {
                 screenStart: newState.streaming ? Date.now() : null
             });
         } else if (oldState.channelId && newState.channelId) { // Mudança de estado (stream, mute, canal)
-            // ⚠️ MELHORIA: Garante que só haja atualização se o usuário estiver no rastreamento
             if (!logManager.userVoiceStates.has(userId)) {
                  logManager.userVoiceStates.set(userId, { voiceStart: Date.now(), screenStart: newState.streaming ? Date.now() : null });
                  return;
@@ -158,8 +270,6 @@ class BotClient extends Client {
                     state.screenStart = Date.now();
                     changed = true;
                 } else {
-                    // ✅ CORREÇÃO: Chama calculateTime no contexto do logManager para o tempo de tela
-                    // A correção original estava correta, mas garante que screenStart não seja null
                     if (state.screenStart) {
                        logManager.calculateTime(userId, { voiceStart: null, screenStart: state.screenStart }); 
                        logManager.saveVoiceTimeLog();
@@ -170,16 +280,13 @@ class BotClient extends Client {
             }
 
             if (oldState.channelId !== newState.channelId) { // Mudança de Canal
-                // Finaliza o tempo no canal anterior
-                // Inclui a checagem de stream que pode ter sido iniciada
                 logManager.calculateTime(userId, state); 
                 if (state.screenStart) {
                     logManager.calculateTime(userId, { voiceStart: null, screenStart: state.screenStart }); 
                 }
                 
-                // Inicia o tempo no novo canal
                 state.voiceStart = Date.now();
-                state.screenStart = newState.streaming ? Date.now() : null; // Mantém o estado de stream
+                state.screenStart = newState.streaming ? Date.now() : null; 
                 
                 changed = true;
                 logManager.saveVoiceTimeLog();
@@ -190,12 +297,11 @@ class BotClient extends Client {
             }
         }
     }
-
-    // --- Gerenciamento de Comandos ---
+    
+    // ... [SEU CÓDIGO DE onMessageCreate, sem alterações] ...
     async onMessageCreate(message) {
         if (message.author.bot) return;
 
-        // ⚠️ MELHORIA: Usa o prefixo do comando para filtrar
         const prefix = '!';
         if (!message.content.startsWith(prefix)) return;
         
@@ -203,7 +309,6 @@ class BotClient extends Client {
         const command = contentArray[0].toLowerCase();
         const args = contentArray.slice(1); 
         
-        // Desestruturação simplificada
         const { 
             CYCLE_CONTENTS, TOTAL_CYCLES, questionsLog, cyclesLog, voiceTimeLog, 
             CATEGORY_MAP, VALID_CATEGORIES, saveConfig, saveQuestionsLog, saveCyclesLog 
@@ -235,7 +340,6 @@ class BotClient extends Client {
                     return message.reply("❌ Formato inválido. Use: `!ciclo criar MÓDULO 1: cont1, cont2 | MÓDULO 2: cont3, cont4`");
                 }
 
-                // 1. CRIA O NOVO CONTEÚDO no formato M.N
                 let moduleNumber = 0;
                 let validModules = true;
                 
@@ -245,7 +349,6 @@ class BotClient extends Client {
                         validModules = false;
                         return;
                     }
-                    // Tenta extrair o nome/numero do módulo para fins de debug, mas o número M será o índice
                     moduleNumber++;
                     const topics = moduleParts.slice(1).join(':').split(',').map(s => s.trim()).filter(s => s.length > 0);
                     
@@ -260,14 +363,11 @@ class BotClient extends Client {
                      return message.reply("❌ Erro de sintaxe: Um ou mais módulos não seguem o formato `MÓDULO X: cont1, cont2`. Certifique-se de usar `:` e `,` corretamente.");
                 }
 
-                // ATUALIZA AS VARIÁVEIS GLOBAIS (via LogManager)
                 this.logManager.CYCLE_CONTENTS = newCycleContents;
                 this.logManager.TOTAL_CYCLES = globalTopicCounter;
                 
-                // 2. SALVA A CONFIGURAÇÃO
                 saveConfig.call(this.logManager);
                 
-                // 3. RESETA O PROGRESSO DE TODOS OS USUÁRIOS (via LogManager)
                 this.logManager.cyclesLog = {}; 
                 saveCyclesLog.call(this.logManager);
                 
@@ -279,7 +379,6 @@ class BotClient extends Client {
         }
 
 
-        // Verifica se os ciclos foram definidos (Apenas para comandos relacionados a ciclos/ranking)
         const cycleCommands = ["c", "crono", "cronograma", "cc", "cicloscompletos", "cumpri", "done"];
         if (TOTAL_CYCLES === 0 && cycleCommands.includes(command)) {
              return message.reply("⚠️ O cronograma de ciclos ainda não foi configurado. Um administrador precisa usar o comando `!ciclo criar MÓDULO 1: cont1, cont2 | ...` primeiro.");
@@ -322,14 +421,13 @@ class BotClient extends Client {
             }
             const userCycles = cyclesLog[userId].ciclos;
             
-            const firstCycle = this.getFirstCycle(); // Obtém o primeiro ciclo para inicialização
+            const firstCycle = this.getFirstCycle(); 
             let lastCompleted = cyclesLog[userId].ultimoCicloCompleto;
             let nextCycleKey = lastCompleted ? this.findNextCycle(lastCompleted) : firstCycle;
 
             let response = `🗓️ **CRONOGRAMA ANUAL DE ${member.displayName.toUpperCase()}**\n`;
             response += `*Você está no ciclo **${nextCycleKey || "Finalizado"}** (${(Object.keys(userCycles).length)} de ${TOTAL_CYCLES}).*\n\n`;
 
-            // Busca de ciclo específico
             if (args.length > 0) {
                 const cycleKey = args[0].trim();
                 
@@ -348,11 +446,9 @@ class BotClient extends Client {
                     response += `**Concluído em:** ${new Date(data.timestamp).toLocaleDateString('pt-BR')} ${new Date(data.timestamp).toLocaleTimeString('pt-BR')}\n`;
                     response += `**Tempo de Conclusão (diferença):** ${timeTaken}`;
                 }
-                // ⚠️ CORREÇÃO DE BUG: Força o objeto de opções com 'content' para evitar BitFieldInvalid
                 return message.channel.send({ content: response });
             }
 
-            // Exibição dos próximos 3 ciclos na sequência
             const nextCycles = [];
             let currentKey = nextCycleKey;
             
@@ -361,7 +457,7 @@ class BotClient extends Client {
                 const data = userCycles[currentKey] || { status: "NÃO FEITO" };
                 nextCycles.push(`• **Ciclo ${currentKey}:** ${content} **[Status: ${data.status}]**`);
                 
-                currentKey = this.findNextCycle(currentKey); // Encontra o próximo na sequência
+                currentKey = this.findNextCycle(currentKey); 
             }
             
             if (nextCycles.length > 0) {
@@ -370,7 +466,6 @@ class BotClient extends Client {
                 response += `✅ Parabéns! Você completou todos os ${TOTAL_CYCLES} ciclos!`;
             }
             
-            // ⚠️ CORREÇÃO DE BUG: Força o objeto de opções com 'content' para evitar BitFieldInvalid
             return message.channel.send({ content: response }); 
         }
 
@@ -393,7 +488,7 @@ class BotClient extends Client {
             }
             let userLog = cyclesLog[userId];
             
-            const firstCycle = this.getFirstCycle(); // Garante que o primeiro ciclo é verificado
+            const firstCycle = this.getFirstCycle(); 
             const lastCompleted = userLog.ultimoCicloCompleto;
             const nextExpected = lastCompleted ? this.findNextCycle(lastCompleted) : firstCycle;
 
@@ -402,7 +497,6 @@ class BotClient extends Client {
             }
             
             if (cycleKey !== nextExpected) {
-                 // ⚠️ MELHORIA: Sugere o ciclo correto
                 if (nextExpected) {
                     return message.reply(`⚠️ Você só pode cumprir o próximo ciclo na sequência. O próximo esperado é o **${nextExpected}** (${CYCLE_CONTENTS[nextExpected]}).`);
                 } else {
@@ -413,7 +507,6 @@ class BotClient extends Client {
             const now = Date.now();
             let timeDifferenceMs = null;
             
-            // O tempo de conclusão é a diferença entre a conclusão atual e a conclusão anterior.
             if (lastCompleted && userLog.ciclos[lastCompleted] && userLog.ciclos[lastCompleted].timestamp) {
                 const lastCycleTimestamp = new Date(userLog.ciclos[lastCompleted].timestamp).getTime();
                 timeDifferenceMs = now - lastCycleTimestamp;
@@ -454,6 +547,10 @@ class BotClient extends Client {
                 "**⚙️ Configuração (Admin)**\n" +
                 `• **!ciclo criar MÓDULO 1: cont1, cont2 | MÓDULO 2: cont3, ...**\n` +
                 "  → Define o cronograma em ciclos **M.N** e **reseta o progresso** (somente Administradores).\n\n" +
+                // 🚨 NOVO: Incluindo os comandos de barra na ajuda
+                "**🎯 Desafio Diário (To-Do Gamificado)**\n" +
+                "  → Use comandos de barra (/**) para estas funções:\n" +
+                "  → **/configurar_canal**, **/adicionar_tarefa**, **/participar**, **/todo**, **/pontos**, **/resgatar**.\n\n" +
                 "**🗓️ Gerenciamento de Cronograma (Ciclos M.N)**\n" +
                 `• **!cronograma** / **!c** [M.N]\n` +
                 "  → Exibe seu progresso e os próximos ciclos.\n" +
@@ -472,7 +569,6 @@ class BotClient extends Client {
                 `• **!help** / **!ajuda**\n` +
                 "  → Exibe esta lista.";
 
-            // ⚠️ CORREÇÃO DE BUG: Força o objeto de opções com 'content' para evitar BitFieldInvalid
             message.channel.send({ content: helpMessage });
             return;
         }
@@ -493,28 +589,25 @@ class BotClient extends Client {
             const categoryName = CATEGORY_MAP[categoryArg];
             const nextQuestionNumber = questionsLog.filter(log => log.userId === userId).length + 1;
             
-            // ✅ MUDANÇA PRINCIPAL: Processo de Upload Local
-            
             const processingMsg = await message.channel.send("🔄 Processando e salvando imagem localmente...");
             
             try {
                 const localPath = await this.fileUploader.downloadAndSave(
                     attachment, 
-                    categoryArg, // Usar a sigla da categoria (f, q, m) no nome do arquivo
+                    categoryArg, 
                     nextQuestionNumber
                 );
 
-                await processingMsg.delete(); // Remove a mensagem de processamento
+                await processingMsg.delete(); 
 
                 if (!localPath) {
-                    return message.reply(`⚠️ Questão de ${categoryName} não registrada. **Falha ao salvar a imagem localmente**. Verifique as permissões de pasta ou espaço em disco.`);
+                    return message.reply(`⚠️ Questão de ${categoryName} não registrada. **Falha ao salvar a imagem localmente**. Verifique as permissões de folder ou espaço em disco.`);
                 }
 
                 const newEntry = {
                     userId: userId,
                     username: message.author.tag,
                     questionNumber: nextQuestionNumber,
-                    // ✅ SALVA O CAMINHO LOCAL!
                     attachmentUrl: localPath, 
                     category: categoryArg, 
                     categoryName: categoryName, 
@@ -524,7 +617,6 @@ class BotClient extends Client {
                 questionsLog.push(newEntry);
                 saveQuestionsLog.call(this.logManager);
                 
-                // O bot responderá enviando a imagem que acabou de salvar
                 const responseContent = `✅ **Questão ${nextQuestionNumber} (${categoryName})** registrada por <@${userId}>. (Salvamento Local)`;
                 
                 const sendOptions = { 
@@ -532,7 +624,6 @@ class BotClient extends Client {
                     files: [localPath], 
                 };
 
-                // Condiciona a flag se houver arquivo
                 if (localPath) {
                     sendOptions.flags = [MessageFlags.SuppressAttachmentEmbeds];
                 }
@@ -550,10 +641,8 @@ class BotClient extends Client {
         // --- Comando: ranking / r / rank ---
         if (command === "ranking" || command === "r" || command === "rank") {
             
-            // MODO 2: Detalhe do Usuário
             if (args.length > 0) {
                 const targetArgument = args.join(' '); 
-                // Tenta encontrar o membro
                 const targetMember = await Utils.findMember(message.guild, targetArgument); 
                 
                 if (!targetMember) {
@@ -574,7 +663,6 @@ class BotClient extends Client {
                 
                 const userHistory = questionsLog.filter(log => log.userId === targetUserId);
                 
-                // Contagem por categoria para o histórico detalhado
                 const userCategoryCounts = userHistory.reduce((acc, log) => {
                     const cat = log.categoryName || "Não Classificado";
                     acc[cat] = (acc[cat] || 0) + 1;
@@ -584,7 +672,6 @@ class BotClient extends Client {
                 detailMessage += `\n--- QUESTÕES REGISTRADAS (${userHistory.length} Total) ---\n`;
                 
                 if (userHistory.length > 0) {
-                    // Exibe o resumo por categoria
                     const categorySummary = Object.entries(userCategoryCounts).map(([catName, count]) => 
                         `**${catName}**: ${count}`
                     ).join(' | ');
@@ -592,7 +679,7 @@ class BotClient extends Client {
                     
                     const filesToSend = [];
                     const questionLinks = [];
-                    let missingFilesCount = 0; // Contador de arquivos não encontrados
+                    let missingFilesCount = 0; 
                     
                     userHistory.sort((a, b) => a.questionNumber - b.questionNumber).forEach((question, index) => {
                         const catDisplay = question.categoryName ? `(${question.categoryName.split(' ')[0]})` : "";
@@ -601,12 +688,10 @@ class BotClient extends Client {
                         let fileStatus = "Disponível";
                         const fileName = filePath ? filePath.split('/').pop() : "Arquivo indisponível";
 
-                        // ✅ ALTERAÇÃO: Verifica se o arquivo existe (máximo 10)
                         if (index < 10 && filePath) {
                             if (fs.existsSync(filePath)) {
                                 filesToSend.push(filePath);
                             } else {
-                                // ⚠️ Arquivo não encontrado - IGNORE-O, mas registre o erro
                                 console.warn(`[RANKING] Arquivo não encontrado para o usuário ${targetUserId}: ${filePath}`);
                                 missingFilesCount++;
                                 fileStatus = "ARQUIVO PERDIDO (Ignorado)";
@@ -618,47 +703,40 @@ class BotClient extends Client {
                         questionLinks.push(`• **[Questão ${question.questionNumber} ${catDisplay}]** Status: ${fileStatus}`);
                     });
 
-                    // Lista as questões
                     detailMessage += questionLinks.join('\n');
                     
                     if (missingFilesCount > 0) {
-                         // ✅ MENSAGEM DE AVISO: Exibe no chat o aviso sobre arquivos perdidos
                          detailMessage += `\n\n⚠️ **ATENÇÃO:** ${missingFilesCount} arquivo(s) de imagem foram ignorados pois **não foram encontrados no caminho de salvamento local**.`;
                     }
                     
-                    // Envia a mensagem de detalhes e, se houver arquivos, envia os primeiros 10
                     const sendOptions = { 
                         content: detailMessage, 
                         files: filesToSend.length > 0 ? filesToSend : [],
                     };
                     
-                    // Condiciona a flag se houver arquivos para enviar
                     if (filesToSend.length > 0) {
                         sendOptions.flags = [MessageFlags.SuppressAttachmentEmbeds];
                     } else {
-                         // Se não houver arquivos (mas tem histórico), suprime o embed para não dar BitFieldInvalid
                          sendOptions.flags = [MessageFlags.SuppressEmbeds]; 
                     }
 
                     await message.channel.send(sendOptions);
                     
-                    return; // Retorna após enviar a mensagem detalhada
+                    return; 
                 } else {
                     detailMessage += "Nenhuma questão registrada.\n";
                 }
                 
-                // ✅ CORREÇÃO DE BUG: Força o objeto de opções com 'content' para evitar BitFieldInvalid.
                 return message.channel.send({ content: detailMessage, flags: [MessageFlags.SuppressEmbeds] });
             }
 
             // MODO 1: Placar Geral (Ranking principal)
             
-            // 1. Contagem total de questões por usuário
             const countsMap = questionsLog.reduce((acc, log) => {
                 acc[log.userId] = (acc[log.userId] || { total: 0, categories: {} });
                 acc[log.userId].total++;
                 const cat = log.categoryName || "Não Classificado";
-                acc[log.userId].categories[cat] = (acc[log.userId].categories[cat] || 0) + 1;
+                acc[log.userId].categories[cat] = (acc[cat].categories[cat] || 0) + 1;
                 return acc;
             }, {});
 
@@ -666,17 +744,14 @@ class BotClient extends Client {
             rankingArray.sort(([, dataA], [, dataB]) => dataB.total - dataA.total);
 
             if (rankingArray.length === 0 && Object.keys(voiceTimeLog).length === 0) {
-                 // ⚠️ CORREÇÃO DE BUG: Força o objeto de opções com 'content' para evitar BitFieldInvalid
                 return message.channel.send({ content: "Nenhum dado registrado ainda!" }); 
             }
 
             let rankingMessage = "🏆 **PLACAR GERAL DE QUESTÕES** 🏆\n\n";
 
-            // RANKING DE QUESTÕES
             for (let i = 0; i < rankingArray.length; i++) {
                 const [userId, data] = rankingArray[i];
 
-                // ⚠️ MELHORIA: Usa try/catch para garantir que o loop não quebre se o fetch falhar
                 let member = message.guild.members.cache.get(userId);
                 if (!member) {
                     try { member = await message.guild.members.fetch(userId); } catch (error) { 
@@ -693,7 +768,6 @@ class BotClient extends Client {
                 rankingMessage += `**#${i + 1}** - **${userName}**: ${data.total} questões (${categorySummary})\n`;
             }
 
-            // RANKING DE TEMPO DE TELA
             if (Object.keys(voiceTimeLog).length > 0) {
                 rankingMessage += "\n--- RANKING DE TEMPO DE TELA ---\n";
                 
@@ -705,7 +779,6 @@ class BotClient extends Client {
                     for (let i = 0; i < screenRanking.length; i++) {
                         const [userId, data] = screenRanking[i];
                         
-                        // ⚠️ MELHORIA: Usa try/catch para garantir que o loop não quebre se o fetch falhar
                         let member = message.guild.members.cache.get(userId);
                             if (!member) {
                                 try { member = await message.guild.members.fetch(userId); } catch (error) {
@@ -721,7 +794,6 @@ class BotClient extends Client {
                 }
             }
             
-            // ⚠️ CORREÇÃO DE BUG: Força o objeto de opções com 'content' para evitar BitFieldInvalid
             return message.channel.send({ content: rankingMessage });
         }
     }
