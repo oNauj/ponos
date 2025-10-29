@@ -1,7 +1,7 @@
 ﻿// src/index.js
 require('dotenv').config(); 
 
-const BotClient = require("./classes/BotClient");
+const BotClient = require("./src/classes/BotClient");
 
 // Lendo o token da variável de ambiente DISCORD_BOT_TOKEN
 const TOKEN = process.env.DISCORD_BOT_TOKEN; 

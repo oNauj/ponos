@@ -1,14 +1,18 @@
 {
   "799273781339357205": {
-    "totalScreenTimeMs": 57289,
-    "totalVoiceTimeMs": 382835
+    "totalScreenTimeMs": 295815291,
+    "totalVoiceTimeMs": 337060376
   },
   "561892405435957294": {
-    "totalScreenTimeMs": 67743,
-    "totalVoiceTimeMs": 345157
+    "totalScreenTimeMs": 158339631,
+    "totalVoiceTimeMs": 204374976
   },
   "1374826016077512814": {
-    "totalScreenTimeMs": 0,
-    "totalVoiceTimeMs": 32262
+    "totalScreenTimeMs": 547445,
+    "totalVoiceTimeMs": 86562473
+  },
+  "1424587144701153472": {
+    "totalScreenTimeMs": 6043192,
+    "totalVoiceTimeMs": 17772258
   }
 }
