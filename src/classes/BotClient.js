@@ -71,6 +71,34 @@ class BotClient extends Client {
     return commandsArray;
   }
 
+  getFirstCycle() {
+    const contents = this.logManager?.CYCLE_CONTENTS || {};
+    const keys = Object.keys(contents);
+    if (keys.length === 0) return null;
+    keys.sort((a, b) => {
+      const [aM, aN] = a.split('.').map(Number);
+      const [bM, bN] = b.split('.').map(Number);
+      if (aM !== bM) return aM - bM;
+      return aN - bN;
+    });
+    return keys[0];
+  }
+
+  findNextCycle(currentKey) {
+    const contents = this.logManager?.CYCLE_CONTENTS || {};
+    const keys = Object.keys(contents);
+    if (keys.length === 0) return null;
+    keys.sort((a, b) => {
+      const [aM, aN] = a.split('.').map(Number);
+      const [bM, bN] = b.split('.').map(Number);
+      if (aM !== bM) return aM - bM;
+      return aN - bN;
+    });
+    const idx = keys.indexOf(currentKey);
+    if (idx === -1) return null;
+    return keys[idx + 1] || null;
+  }
+
   async registerSlashCommands(commandsArray) {
     const clientId = process.env.CLIENT_ID;
     if (!clientId) {
