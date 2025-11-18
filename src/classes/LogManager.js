@@ -27,6 +27,10 @@ class LogManager {
         
         // Rastreamento em memória para o tempo de voz/tela
         this.userVoiceStates = new Map(); 
+        
+        // URL interna do Discord (ex: webhook ou endpoint usado internamente)
+        // Agora armazenamos em memória e persistimos em `config_log.json` quando atualizado.
+        this.discordWebhookUrl = null;
     }
 
     // --- MÉTODOS DE CARREGAMENTO ---
@@ -42,6 +46,8 @@ class LogManager {
                 this.botConfig = parsed;
                 this.CYCLE_CONTENTS = this.botConfig.cycleContents || {};
                 this.TOTAL_CYCLES = Object.keys(this.CYCLE_CONTENTS).length; 
+                // Carrega a URL do Discord, se estiver na configuração
+                this.discordWebhookUrl = this.botConfig.discordWebhookUrl || null;
             } else if (logName === 'questions') {
                 this.questionsLog = parsed;
             } else if (logName === 'voice') {
@@ -93,8 +99,22 @@ class LogManager {
             this.botConfig.cycleContents = this.CYCLE_CONTENTS;
             // Garante que o bot está salvando a contagem de ciclos na configuração.
             this.botConfig.totalCycles = this.TOTAL_CYCLES; 
+            // Persiste a URL do Discord internamente
+            if (this.discordWebhookUrl) this.botConfig.discordWebhookUrl = this.discordWebhookUrl;
+            else delete this.botConfig.discordWebhookUrl;
             fs.writeFileSync(this.configPath, JSON.stringify(this.botConfig, null, 2));
         } catch (e) { console.error("Erro ao salvar config_log.json:", e); }
+    }
+
+    // --- Gerenciamento da URL do Discord (interno) ---
+    setDiscordWebhookUrl(url) {
+        this.discordWebhookUrl = url || null;
+        // Salva imediatamente para persistência
+        this.saveConfig();
+    }
+
+    getDiscordWebhookUrl() {
+        return this.discordWebhookUrl;
     }
 
     saveQuestionsLog() {
