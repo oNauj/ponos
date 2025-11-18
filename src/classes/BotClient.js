@@ -144,6 +144,9 @@ class BotClient extends Client {
     if (!this.TOKEN) {
       throw new Error('Token não foi definido para o BotClient');
     }
+    // Carrega arquivos de configuração/logs antes de iniciar (config_log, voice_time, cycles)
+    try { this.logManager.loadFiles(); } catch (e) { console.error('[BotClient] Falha ao carregar logs:', e); }
+
     // Carrega eventos e comandos locais
     await this._loadEvents();
     const commandsArray = await this._loadSlashCommands();
